@@ -30,6 +30,9 @@ class NX595EVendor(object):
     control panel is parsed
     """
 
+    # A new panel type added here also needs an entry in NX595E_VENDORS and
+    # NX595E_VENDOR_NAMES below.
+
     # Interlogix ZeroWire UltraSync
     ZEROWIRE = 'zerowire'
 
@@ -50,6 +53,15 @@ NX595E_VENDORS = (
     NX595EVendor.XGEN,
     NX595EVendor.XGEN8,
 )
+
+# The name of each panel type as people know it, for showing to users (for
+# example as the model in Home Assistant).
+NX595E_VENDOR_NAMES = {
+    NX595EVendor.ZEROWIRE: 'ZeroWire',
+    NX595EVendor.COMNAV: 'ComNav',
+    NX595EVendor.XGEN: 'xGen',
+    NX595EVendor.XGEN8: 'xGen8',
+}
 
 
 class XGZWPanelFunction(object):
