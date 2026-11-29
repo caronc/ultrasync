@@ -36,6 +36,8 @@ import requests
 from ultrasync import UltraSync
 from ultrasync.common import AlarmScene
 from ultrasync.common import NX595EVendor
+from ultrasync.common import NX595E_VENDORS
+from ultrasync.common import NX595E_VENDOR_NAMES
 
 # Disable logging for a cleaner testing output
 import logging
@@ -152,6 +154,22 @@ def test_unknown_panel_type_is_never_used(mock_post):
     assert mock_post.call_count == 4
     for call in mock_post.call_args_list:
         assert call[0][0] == 'http://zerowire/login.cgi'
+
+
+def test_every_panel_type_has_a_name():
+    """Every panel type the library knows has a name to show people."""
+    # The panel types listed in the NX595EVendor class
+    vendors = [
+        value for key, value in vars(NX595EVendor).items() if key.isupper()]
+
+    # Each one is a known panel type with a name
+    assert sorted(vendors) == sorted(NX595E_VENDORS)
+    assert sorted(NX595E_VENDOR_NAMES) == sorted(NX595E_VENDORS)
+    for name in NX595E_VENDOR_NAMES.values():
+        assert name.strip()
+
+    # A panel that was never identified has no name
+    assert UltraSync().vendor not in NX595E_VENDOR_NAMES
 
 
 @mock.patch('requests.Session.post')
