@@ -38,7 +38,7 @@ from .common import (
     AlarmScene, AreaStatus, CNAreaBank, XGZWAreaBank, ZoneStatus,
     ZoneBank, ALARM_SCENES, AREA_STATES, ZONE_STATES, CNPanelFunction,
     XGZWPanelFunction, NX595EVendor, NX595E_VENDORS,
-    AREA_STATUS_PROCESS_PRIORITY)
+    AREA_STATUS_PROCESS_PRIORITY, HISTORY_LANGUAGES)
 from .config import UltraSyncConfig
 from urllib.parse import unquote
 from .logger import logger
@@ -2495,6 +2495,19 @@ class UltraSync(UltraSyncConfig):
             return True
         lines = match.group(1).strip().splitlines()
 
+        # System events (like an automatic test) have no user line, so they
+        # are only 4 lines long.  They are skipped quietly, in any language.
+        time_labels = ('Time:', ) + tuple(
+            language['time'] for language in HISTORY_LANGUAGES.values())
+        date_labels = ('Date:', ) + tuple(
+            language['date'] for language in HISTORY_LANGUAGES.values())
+        if len(lines) == 4 and \
+                lines[2].strip().startswith(time_labels) and \
+                lines[3].strip().startswith(date_labels):
+            logger.debug('Skipping history event without a user')
+            self.history_data = {}
+            return True
+
         if len(lines) < 5:
             logger.warning("Unexpected history format, not enough lines")
             self.history_data = {}
@@ -2507,6 +2520,30 @@ class UltraSync(UltraSyncConfig):
         user = lines[2]
         time_str = lines[3].split("Time:")[1].strip() if "Time:" in lines[3] else ""
         date_str = lines[4].split("Date:")[1].strip() if "Date:" in lines[4] else ""
+
+        # A panel set to another language uses its own labels, such as
+        # "Tijd:" and "Datum:" in Dutch.  Both labels must come from the same
+        # language, so the right month names are used.
+        for language in HISTORY_LANGUAGES.values():
+            if time_str or date_str:
+                # The English labels were found.
+                break
+
+            if language['time'] not in lines[3] or \
+                    language['date'] not in lines[4]:
+                # The panel is not set to this language.
+                continue
+
+            time_str = lines[3].split(language['time'])[1].strip()
+            date_str = lines[4].split(language['date'])[1].strip()
+
+            # The date is a day and a month, such as "4 Okt".  Swap the
+            # month for its English name so it can be read.
+            parts = date_str.split()
+            if len(parts) == 2:
+                date_str = '{} {}'.format(
+                    parts[0],
+                    language['months'].get(parts[1].lower(), parts[1]))
 
         # Parse datetime to ISO format
         timestamp = None
