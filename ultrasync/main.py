@@ -25,6 +25,7 @@
 # THE SOFTWARE.
 
 import requests
+import msgpack
 import json
 import re
 import os
@@ -38,7 +39,9 @@ from .common import (
     AlarmScene, AreaStatus, CNAreaBank, XGZWAreaBank, ZoneStatus,
     ZoneBank, ALARM_SCENES, AREA_STATES, ZONE_STATES, CNPanelFunction,
     XGZWPanelFunction, NX595EVendor, NX595E_VENDORS,
-    AREA_STATUS_PROCESS_PRIORITY, HISTORY_LANGUAGES)
+    AREA_STATUS_PROCESS_PRIORITY, HISTORY_LANGUAGES, UC331Command,
+    UC331AreaFunction, UC331ZoneFunction, UC331AreaState, UC331ZoneState,
+    UC331_AREA_STATUS, UC331_ZONE_STATUS)
 from .config import UltraSyncConfig
 from urllib.parse import unquote
 from .logger import logger
@@ -133,6 +136,10 @@ class UltraSync(UltraSyncConfig):
         # Track the Panel URL path
         self.__panel_url_path = None
 
+        # The page an NX-596 (UC331) panel sent back at login, kept for
+        # debug dumps
+        self.__uc331_login_page = None
+
     def login(self):
         """
         Performs login to UltraSync (which then redirects to area.htm)
@@ -164,6 +171,13 @@ class UltraSync(UltraSyncConfig):
             r'function getSession\(\)[^"]+"(?P<session>[^"]+)".*',
             response, re.M)
         if not match:
+            # The NX-596 (UC331) has a newer web page.  Its login reply
+            # hands the session over in a setNamePin() call instead, which
+            # the other panels never send.
+            session = UltraSync._uc331_session_id(response)
+            if session:
+                return self._uc331_login(response, session)
+
             # No match and/or bad login
             logger.error('Failed to authenticate to {}'.format(self.host))
             return False
@@ -264,6 +278,21 @@ class UltraSync(UltraSyncConfig):
 
         logger.info('Graceful log off from {}'.format(self.host))
 
+        if self.vendor == NX595EVendor.UC331:
+            # NX-596 panels end a session with their own logout request.
+            # It is sent once and never logs in again.
+            request = self._uc331_post(UC331Command.LOGOUT)
+            self.session_id = None
+
+            # A 404 means the panel had already forgotten the session
+            if request is None or request.status_code not in (
+                    requests.codes.ok, requests.codes.found,
+                    requests.codes.not_found):
+                logger.warning('Failed to log off from {}'.format(self.host))
+                return False
+
+            return True
+
         # The panel needs to be told which session is ending
         payload = {
             'sess': self.session_id,
@@ -312,11 +341,19 @@ class UltraSync(UltraSyncConfig):
         if path is None:
             path = datetime.now().strftime('%Y%m%d%H%M%S.ultrasync-dump')
 
-        # Begin capturing data
-        if not self.session_id and not self.login():
+        # Begin capturing data.  An NX-596 (UC331) panel whose replies could
+        # not be read is still dumped, since the dump is how that gets fixed.
+        if not self.session_id and not self.login() and not (
+                self.vendor == NX595EVendor.UC331 and self.session_id):
             return False
 
         logger.info('Performing a debug dump to: {}'.format(path))
+
+        if self.vendor == NX595EVendor.UC331:
+            # NX-596 panels have none of the classic pages below
+            self._uc331_debug_dump(path, mode=mode, compress=compress,
+                                   progress=progress)
+            return
 
         urls = {
             # Area URL
@@ -754,6 +791,59 @@ class UltraSync(UltraSyncConfig):
 
                 rtype = HubResponseType.XML
 
+            elif self.vendor == NX595EVendor.UC331:
+                # NX-596 panels pick areas with a bit mask that only covers
+                # areas 1 to 8 (the panel's own page lists no more)
+                if area > 8:
+                    logger.error(
+                        'Area {} can not be set on {} panels'.format(
+                            area, self.vendor))
+                    has_error = True
+                    continue
+
+                if state == AlarmScene.STAY:
+                    function = UC331AreaFunction.STAY
+
+                elif state == AlarmScene.AWAY:
+                    function = UC331AreaFunction.AWAY
+
+                elif state == AlarmScene.DISARMED:
+                    function = UC331AreaFunction.DISARM
+
+                else:
+                    # Fire, medical and panic have no known command on
+                    # these panels, so they are refused
+                    logger.error(
+                        '{} is not supported on {} panels'.format(
+                            state, self.vendor))
+                    has_error = True
+                    continue
+
+                # The panel's own page never arms an area again in the mode
+                # it is already armed in, so neither do we
+                if state != AlarmScene.DISARMED and \
+                        self.areas[area - 1].get('arm_state') == state:
+                    logger.info(
+                        'Area {} is already set to {}'.format(area, state))
+                    continue
+
+                # Sent here instead of through keyfunction.cgi below, and
+                # never sent twice
+                if self._uc331_request(
+                        UC331Command.AREAS_SET,
+                        {'id': 1 << (area - 1), 'cmd': function}) is None:
+                    logger.info(
+                        'Failed to send {} state to Area {}'.format(
+                            state, area))
+                    has_error = True
+
+                else:
+                    logger.info(
+                        'Sent {} state to Area {} Successfully'.format(
+                            state, area))
+
+                continue
+
             else:
                 # Each panel type uses its own commands.  Send nothing to a
                 # panel type this library does not know.
@@ -856,6 +946,35 @@ class UltraSync(UltraSyncConfig):
 
                 rtype = HubResponseType.XML
 
+            elif self.vendor == NX595EVendor.UC331:
+                # NX-596 panels pick areas with a bit mask that only covers
+                # areas 1 to 8
+                if area > 8:
+                    logger.error(
+                        'Area {} can not be set on {} panels'.format(
+                            area, self.vendor))
+                    has_error = True
+                    continue
+
+                # These panels have separate chime on and off commands.
+                # Sent here instead of through keyfunction.cgi below.
+                if self._uc331_request(
+                        UC331Command.AREAS_SET,
+                        {'id': 1 << (area - 1),
+                         'cmd': UC331AreaFunction.CHIME_ON
+                         if state else UC331AreaFunction.CHIME_OFF}) is None:
+                    logger.info(
+                        'Failed to set chime={} for Area {}'.format(
+                            state, area))
+                    has_error = True
+
+                else:
+                    logger.info(
+                        'Set chime={} for Area {} Successfully'.format(
+                            state, area))
+
+                continue
+
             else:
                 # Each panel type uses its own commands.  Send nothing to a
                 # panel type this library does not know.
@@ -935,6 +1054,15 @@ class UltraSync(UltraSyncConfig):
             # Send our response
             response = self.__get(
                 '/user/zonefunction.cgi', payload=payload)
+
+        elif self.vendor == NX595EVendor.UC331:
+            # NX-596 panels have separate bypass and unbypass commands, so
+            # nothing needs to be read first.  Never sent twice.
+            response = self._uc331_request(
+                UC331Command.ZONES_SET,
+                {'id': zone - 1,
+                 'cmd': UC331ZoneFunction.BYPASS
+                 if state else UC331ZoneFunction.UNBYPASS}) is not None
 
         else:   # self.vendor is NX595EVendor.XGEN, or one we don't know
 
@@ -2984,6 +3112,434 @@ class UltraSync(UltraSyncConfig):
             self.process_areas()
 
         return response
+
+    @staticmethod
+    def _uc331_session_id(response):
+        """Returns the session id in an NX-596 login reply, or None."""
+        # The logged in page calls setNamePin(name, ..., session, ...).  The
+        # session is its only quoted value made of 32 hex characters.
+        for match in re.finditer(r'setNamePin\((?P<args>[^)]*)\)', response):
+            ids = re.findall(
+                r'[\'"]([0-9a-fA-F]{32})[\'"]', match.group('args'))
+            if len(ids) == 1:
+                return ids[0]
+
+        # Not an NX-596 login reply
+        return None
+
+    def _uc331_login(self, response, session):
+        """Finishes logging in to an NX-596 (UC331) panel."""
+        # From here on every request goes to the NX-596 web page
+        self.session_id = session
+        self.vendor = NX595EVendor.UC331
+        self.__uc331_login_page = response
+
+        # The web page version is part of its script paths, like
+        #   uc331/v_uc331_0.226/scripts/controllers/lang.js
+        match = re.search(r'v_uc331_0?(?P<version>[0-9]\.[0-9.]*)', response)
+        if match:
+            self.version = match.group('version')
+
+        logger.debug('Detected {} panel, Web Interface v{}'.format(
+            self.vendor, self.version))
+
+        # Read every area and zone.  A lost session is not retried here,
+        # since this already is a login.
+        if not self._uc331_sequence(auth_on_fail=False):
+            logger.error('Failed to authenticate to {}'.format(self.host))
+            return False
+
+        # Update our time reference
+        self.__updated = datetime.now()
+        return True
+
+    def _uc331_post(self, command, data=None):
+        """Posts one request to an NX-596 panel and returns the raw reply."""
+        # Every request carries the session, the request number and its
+        # data.  The panel's own page always starts the data with an empty
+        # "" entry.  It packs text the older MessagePack way, which
+        # use_bin_type=False matches byte for byte.
+        payload = {'': ''}
+        payload.update(data or {})
+        content = msgpack.packb(
+            {'se': self.session_id, 'cmd': command, 'da': payload},
+            use_bin_type=False)
+
+        # Prepare our headers the same way as for the other panels
+        headers = {
+            'Referer': 'http://{}/login.htm'.format(self.host),
+            'User-Agent': self.user_agent
+        }
+
+        url = '{}/data.json'.format(self.url)
+        logger.trace('MSGPACK POST Request to {} (cmd={})'.format(
+            url, command))
+
+        try:
+            request = self.session.post(
+                url, data=content, auth=self.auth, headers=headers,
+                verify=self.verify, timeout=self.timeout,
+                allow_redirects=False)
+
+        except requests.exceptions.RequestException as e:
+            # The panel could not be reached; the caller decides what to log
+            logger.debug('Request exception: {}'.format(e))
+            return None
+
+        logger.trace('URL: {}, status_code: {}'.format(
+            url, request.status_code))
+        return request
+
+    @staticmethod
+    def _uc331_unpack(content):
+        """Reads an NX-596 reply.  Raises ValueError if it can't be read."""
+        try:
+            return msgpack.unpackb(
+                content, raw=False, strict_map_key=False,
+                unicode_errors='replace')
+
+        except msgpack.ExtraData as e:
+            # Some replies carry extra bytes after a complete answer
+            return e.unpacked
+
+        except (TypeError, msgpack.UnpackException) as e:
+            # Not something MessagePack can read
+            raise ValueError(str(e))
+
+    def _uc331_request(self, command, data=None, auth_on_fail=False):
+        """
+        Sends one request to an NX-596 (UC331) panel and returns its reply.
+
+        Only reads may pass auth_on_fail, so a command is never sent twice.
+        """
+        request = self._uc331_post(command, data=data)
+
+        # A failed connection, a 404, a redirect or the login page means
+        # the session may be gone.  The panel's own page logs in again on
+        # a 404.
+        if request is None or request.status_code in (
+                requests.codes.found, requests.codes.not_found) or \
+                request.content.lstrip()[:1] == b'<':
+
+            if request is not None:
+                # The panel no longer knows this session
+                self.session_id = None
+
+            if auth_on_fail and self.login():
+                # Read once more with the new session
+                return self._uc331_request(command, data=data)
+
+            logger.error('Failed to query {}/data.json'.format(self.url))
+            return None
+
+        if request.status_code != requests.codes.ok:
+            logger.error('Failed to query {}/data.json'.format(self.url))
+            return None
+
+        try:
+            reply = UltraSync._uc331_unpack(request.content)
+
+        except ValueError as e:
+            # The panel answered with something that isn't MessagePack
+            logger.error('Failed to read the reply from {}'.format(self.host))
+            logger.debug('MessagePack exception: {}'.format(e))
+            return None
+
+        # Some replies carry an "error" entry.  Code 1 means it worked
+        # (the panel says "Program Success"); anything else failed.
+        if isinstance(reply, dict) and 'error' in reply:
+            error = reply['error']
+            if not isinstance(error, dict) or error.get('code') != 1:
+                logger.error('{} refused the request: {}'.format(
+                    self.host, error.get('message')
+                    if isinstance(error, dict) else error))
+                return None
+
+        return reply
+
+    def _uc331_sequence(self, auth_on_fail=True):
+        """
+        Reads every area and zone from an NX-596 (UC331) panel
+        """
+        # These panels have no change counters like the classic pages, so
+        # both lists are read every time, as the panel's own page does
+        reply = self._uc331_request(
+            UC331Command.AREAS_GET, auth_on_fail=auth_on_fail)
+        if reply is None or not self._uc331_store_areas(reply):
+            return False
+
+        reply = self._uc331_request(
+            UC331Command.ZONES_GET, auth_on_fail=auth_on_fail)
+        return reply is not None and self._uc331_store_zones(reply)
+
+    def _uc331_store_areas(self, reply):
+        """Stores the areas from an NX-596 AREAS_GET reply."""
+        # The panel's own page reads them from an "areas" list, each one
+        # with an id (0 is Area 1), a name (na) and its status bits (st)
+        items = reply.get('areas') if isinstance(reply, dict) else None
+        if not isinstance(items, list):
+            logger.error('Unexpected area reply from {}'.format(self.host))
+            return False
+
+        for item in items:
+            # Skip anything that isn't a complete area entry
+            if not isinstance(item, dict) or \
+                    not isinstance(item.get('id'), int) or \
+                    not isinstance(item.get('st'), int):
+                continue
+
+            # '!' marks an area that isn't in use
+            name = item.get('na') if isinstance(item.get('na'), str) else ''
+            if name == '!':
+                continue
+
+            bank = item['id']
+            area = self.areas.setdefault(bank, {'bank': bank})
+
+            # The sequence moves whenever the area's status bits change
+            if area.get('bank_state') != item['st']:
+                area['sequence'] = UltraSync.next_sequence(
+                    area.get('sequence', 0))
+
+            area.update({
+                'name': name.strip() or 'Area {}'.format(bank + 1),
+                'bank_state': item['st'],
+            })
+
+        return self.process_areas()
+
+    def uc331_process_areas(self):
+        """
+        Process our NX-596 (UC331) area information
+        """
+        # Each area's bank_state holds the status bits the panel sent
+        for area in self.areas.values():
+            st = area['bank_state']
+
+            # The first status bit set, in priority order, gives the text
+            status = next(
+                (text for bit, text in UC331_AREA_STATUS if st & bit),
+                AreaStatus.READY)
+
+            # Priority, the lower, the higher it is; 6 being the lowest
+            if st & (UC331AreaState.ALARMED | UC331AreaState.FIRE):
+                priority = 1
+
+            elif st & (UC331AreaState.ZONE_TROUBLE |
+                       UC331AreaState.ZONE_TAMPER |
+                       UC331AreaState.ZONE_LOW_BATT |
+                       UC331AreaState.ZONE_LOST):
+                priority = 2
+
+            elif st & (UC331AreaState.ZONE_BYPASSED | UC331AreaState.STAY):
+                priority = 3
+
+            elif st & UC331AreaState.AWAY:
+                priority = 4
+
+            elif st & UC331AreaState.READY:
+                priority = 5
+
+            else:
+                priority = 6
+
+            # Armed Away is "armed" and Armed Stay is "partial", the same
+            # names the other panels use
+            area.update({
+                'priority': priority,
+                'states': {
+                    'armed': bool(st & UC331AreaState.AWAY),
+                    'partial': bool(st & UC331AreaState.STAY),
+                    'chime': bool(st & UC331AreaState.CHIME),
+                    'exit1': bool(st & UC331AreaState.EXIT_1),
+                    'exit2': bool(st & UC331AreaState.EXIT_2),
+                },
+                'status': status,
+            })
+
+        return True
+
+    def _uc331_store_zones(self, reply):
+        """Stores the zones from an NX-596 ZONES_GET reply."""
+        # The panel's own page reads a plain list of zones, each one with
+        # an id (0 is Zone 1), a name (na) and its status bits (st).  A
+        # list inside a "zones" entry is read the same way.
+        items = reply.get('zones') if isinstance(reply, dict) else reply
+        if not isinstance(items, list):
+            logger.error('Unexpected zone reply from {}'.format(self.host))
+            return False
+
+        for item in items:
+            # Skip anything that isn't a complete zone entry
+            if not isinstance(item, dict) or \
+                    not isinstance(item.get('id'), int) or \
+                    not isinstance(item.get('st'), int):
+                continue
+
+            # '!' marks a zone that isn't in use
+            name = item.get('na') if isinstance(item.get('na'), str) else ''
+            if name == '!':
+                continue
+
+            bank = item['id']
+            zone = self.zones.setdefault(bank, {'bank': bank})
+
+            # The sequence moves whenever the zone's status bits change
+            if zone.get('bank_state') != item['st']:
+                zone['sequence'] = UltraSync.next_sequence(
+                    zone.get('sequence', 0))
+
+            zone.update({
+                'name': name.strip() or 'Sensor {}'.format(bank + 1),
+                'bank_state': item['st'],
+            })
+
+        return self.process_zones()
+
+    def uc331_process_zones(self):
+        """
+        Process our NX-596 (UC331) zone/sensor information
+        """
+        # Each zone's bank_state holds the status bits the panel sent
+        for zone in self.zones.values():
+            st = zone['bank_state']
+
+            # The first status bit set, in priority order, gives the text
+            status = next(
+                (text for bit, text in UC331_ZONE_STATUS if st & bit),
+                ZoneStatus.READY)
+
+            # Priority, the lower, the higher it is; 5 being the lowest.
+            # The colours follow the panel's own zone page.
+            if st & UC331ZoneState.ALARM:
+                # red
+                priority = 1
+
+            elif st & (UC331ZoneState.TROUBLE | UC331ZoneState.TAMPER |
+                       UC331ZoneState.LOW_BATT):
+                # blue
+                priority = 2
+
+            elif st & UC331ZoneState.FAULT:
+                # grey
+                priority = 4
+
+            elif st & UC331ZoneState.BYPASS:
+                # yellow
+                priority = 3
+
+            else:
+                priority = 5
+
+            zone.update({
+                'priority': priority,
+                'states': {
+                    'fault': bool(st & UC331ZoneState.FAULT),
+                    'bypass': bool(st & UC331ZoneState.BYPASS),
+                    'chime': bool(st & UC331ZoneState.CHIME),
+                    'trouble': bool(st & UC331ZoneState.TROUBLE),
+                    'tamper': bool(st & UC331ZoneState.TAMPER),
+                    'low_battery': bool(st & UC331ZoneState.LOW_BATT),
+                    'alarm': bool(st & UC331ZoneState.ALARM),
+                },
+                'status': status,
+            })
+
+        return True
+
+    def _uc331_debug_dump(self, path, mode=0o755, compress=False,
+                          progress=None):
+        """
+        Saves what an NX-596 (UC331) panel sends back, for debugging
+        """
+        # Only reads the panel's own pages make are sent.  Requests that
+        # return PINs or settings (CONFIG_GET, USERS_GET) are left out on
+        # purpose.
+        reads = (
+            ('areas', UC331Command.AREAS_GET, None),
+            ('zones', UC331Command.ZONES_GET, None),
+            ('session_poll', UC331Command.SESSION_POLL, None),
+
+            # The newest 20 events, the way the History page asks for them
+            ('events', UC331Command.EVLOG_GET_PREV,
+             {'of': 0, 'nm': 20, 'ft': 0}),
+        )
+
+        # The files to save, as (file name, bytes)
+        files = []
+
+        # The login reply, with this user's PIN taken out in case the
+        # panel repeats it back
+        page = self.__uc331_login_page or ''
+        if self.pin:
+            page = re.sub(
+                r'([\'"]){}\1'.format(re.escape(str(self.pin))),
+                r'\g<1>0000\g<1>', page)
+
+        files.append(('login.cgi.htm', page.encode(self.panel_encoding)))
+
+        progress_ratio = 100.0 / len(reads)
+        progress_track = 0.0
+
+        for name, command, data in reads:
+            request = self._uc331_post(command, data=data)
+            if request is None or request.status_code != requests.codes.ok:
+                logger.error('Failed to capture {}'.format(name))
+
+            else:
+                # The reply exactly as the panel sent it
+                files.append(('{}.msgpack'.format(name), request.content))
+
+                try:
+                    # The same reply as readable text, so it can be
+                    # checked for names before it is shared
+                    files.append(('{}.json'.format(name), json.dumps(
+                        UltraSync._uc331_unpack(request.content), indent=2,
+                        ensure_ascii=False, default=repr).encode('utf-8')))
+
+                except ValueError as e:
+                    # Only the raw reply is kept
+                    logger.debug('MessagePack exception: {}'.format(e))
+
+            if progress:
+                progress.update(progress_ratio)
+                progress_track += progress_ratio
+
+        # The scripts the login page loads (main.js and friends) hold the
+        # request numbers for this firmware.  Addresses with ".." or ":"
+        # are skipped, so nothing is read from elsewhere or saved outside
+        # the dump.
+        scripts = []
+        for script in re.findall(r'script src=[\'"]([^\'"]+\.js)[\'"]', page):
+            script = script.lstrip('/')
+            if '..' in script or ':' in script or script in scripts:
+                continue
+
+            scripts.append(script)
+            response = self.__get(
+                '/{}'.format(script), method='GET', auth_on_fail=False)
+            if response:
+                files.append((script, response.encode(self.panel_encoding)))
+
+        if compress:
+            with ZipFile('{}.zip'.format(path), 'w') as myzip:
+                for name, content in files:
+                    myzip.writestr(
+                        os.path.join(os.path.basename(path), name), content)
+
+        else:
+            for name, content in files:
+                # Scripts keep their folders inside the dump directory
+                to_file = os.path.join(path, name)
+                os.makedirs(
+                    os.path.dirname(to_file), mode=mode, exist_ok=True)
+
+                with open(to_file, 'wb') as fp:
+                    fp.write(content)
+
+        if progress:
+            # Fill whatever is left of the progress bar
+            progress.update(100.001 - progress_track)
 
     def __get(self, path, payload=None, rtype=HubResponseType.RAW,
               method='POST', auth_on_fail=True):

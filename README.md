@@ -10,6 +10,8 @@ The tool can be leveraged by other scripts/integrations such as [HA UltraSync](h
 
 The tool is written to be compatible with the [Hills/Aritech](https://aritech.com.au/) NX-595E ComNav, [Interlogix](https://www.interlogix.com/index.html) xGen/xGen8 (such as NXG-8-Z-BO and Caddx NXG64IP), and [ZeroWire](https://www.interlogix.com/index.html) UltraSync-based alarm solutions. It is possible that more systems are supported that utilise the UltraSync+ app and share similar code structure, however any not explicitly listed here are untested by the code author/contributors.
 
+**Experimental:** the NX-596 (ComNav UC331) uses a newer web page, and support for it is new and not yet confirmed on a real panel. It can read areas and zones, arm (Away or Stay) and disarm one area, turn the chime on or off, and bypass zones. Fire, medical and panic are not available on it. If something doesn't work, please run `ultrasync --debug-dump` and send in the file it creates.
+
 **Note**:
 ComNav modules runinng firmware version P004000-12 and above disable access to programming menus for cybersecurity reasons. To enable programming menus permanently, turn on Feature Location 19 Option 6. With programming menus disabled, users will only be allowed access through remote/online login (over the internet). Compatibility for remote login cannot be added to this tool due to there being no public API available, and no official vendor support for this method outside of the UltraSync+ mobile app. Later model Aritech Reliance XR series alarm systems include a built-in IP module that allows local network access as it is not affected by the same vulnerabilities.
 

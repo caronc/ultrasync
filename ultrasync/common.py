@@ -45,6 +45,10 @@ class NX595EVendor(object):
     # xGen8 UltraSync
     XGEN8 = 'xgen8'
 
+    # NX-596 (UC331) UltraSync.  Its newer web page sends MessagePack
+    # requests to /data.json instead of using the classic pages.
+    UC331 = 'uc331'
+
 
 # Every panel type this library knows how to talk to
 NX595E_VENDORS = (
@@ -52,6 +56,7 @@ NX595E_VENDORS = (
     NX595EVendor.COMNAV,
     NX595EVendor.XGEN,
     NX595EVendor.XGEN8,
+    NX595EVendor.UC331,
 )
 
 # The name of each panel type as people know it, for showing to users (for
@@ -61,7 +66,113 @@ NX595E_VENDOR_NAMES = {
     NX595EVendor.COMNAV: 'ComNav',
     NX595EVendor.XGEN: 'xGen',
     NX595EVendor.XGEN8: 'xGen8',
+    NX595EVendor.UC331: 'NX-596',
 }
+
+
+class UC331Command(object):
+    """
+    NX-596 (UC331) request numbers, from the panel's own main.js
+    """
+
+    AREAS_GET = 0
+    AREAS_SET = 1
+    ZONES_GET = 2
+    ZONES_SET = 3
+    SESSION_POLL = 15
+    LOGOUT = 16
+
+    # Reads the event history, newest first
+    EVLOG_GET_PREV = 20
+
+
+class UC331AreaFunction(object):
+    """
+    NX-596 (UC331) area commands, sent with an AREAS_SET request
+    """
+
+    AWAY = 0
+    STAY = 1
+    DISARM = 2
+    CHIME_ON = 3
+    CHIME_OFF = 4
+
+
+class UC331ZoneFunction(object):
+    """
+    NX-596 (UC331) zone commands, sent with a ZONES_SET request
+    """
+
+    BYPASS = 0
+    UNBYPASS = 1
+
+
+class UC331AreaState(object):
+    """
+    NX-596 (UC331) area status bits, from the panel's own main.js
+    """
+
+    AWAY = 1
+    STAY = 2
+    CHIME = 8
+    READY = 16
+    ALARMED = 32
+    ZONE_BYPASSED = 64
+    ZONE_TROUBLE = 128
+    ZONE_FAULT = 256
+    ZONE_TAMPER = 512
+    ZONE_LOW_BATT = 1024
+    ZONE_LOST = 2048
+    FIRE = 4096
+    FIRE_TROUBLE = 8192
+    EXIT_1 = 16384
+    EXIT_2 = 32768
+    ENTRY = 65536
+
+
+class UC331ZoneState(object):
+    """
+    NX-596 (UC331) zone status bits, from the panel's own main.js
+    """
+
+    FAULT = 1
+    BYPASS = 2
+    CHIME = 4
+    TROUBLE = 8
+    TAMPER = 16
+    LOW_BATT = 32
+    ALARM = 64
+
+
+# The status text of an NX-596 area.  The first bit set, read from the top
+# down, wins.  An area with none of them set is Ready.  The order follows
+# the other panels (alarms, then delays, then the arm mode).
+UC331_AREA_STATUS = (
+    (UC331AreaState.FIRE, 'Fire Alarm'),
+    (UC331AreaState.ALARMED, 'Burglar Alarm'),
+    (UC331AreaState.EXIT_1, 'Exit Delay 1'),
+    (UC331AreaState.EXIT_2, 'Exit Delay 2'),
+    (UC331AreaState.ENTRY, 'Entry Delay'),
+    (UC331AreaState.AWAY, 'Armed Away'),
+    (UC331AreaState.STAY, 'Armed Stay'),
+    (UC331AreaState.ZONE_BYPASSED, 'Sensor Bypass'),
+    (UC331AreaState.ZONE_TROUBLE, 'Sensor Trouble'),
+    (UC331AreaState.ZONE_TAMPER, 'Sensor Tamper'),
+    (UC331AreaState.ZONE_LOW_BATT, 'Sensor Low Battery'),
+    (UC331AreaState.ZONE_LOST, 'Sensor Supervision'),
+    (UC331AreaState.FIRE_TROUBLE, 'Fire Trouble'),
+    (UC331AreaState.ZONE_FAULT, 'Not Ready'),
+)
+
+# The status text of an NX-596 zone, read the same way.  A zone with none
+# of them set is Ready.
+UC331_ZONE_STATUS = (
+    (UC331ZoneState.ALARM, 'Alarm'),
+    (UC331ZoneState.TAMPER, 'Tamper'),
+    (UC331ZoneState.TROUBLE, 'Trouble'),
+    (UC331ZoneState.LOW_BATT, 'Low Battery'),
+    (UC331ZoneState.FAULT, 'Not Ready'),
+)
 
 
 class XGZWPanelFunction(object):
