@@ -378,3 +378,33 @@ ALARM_SCENES = (
     AlarmScene.MEDICAL,
     AlarmScene.PANIC,
 )
+
+
+# The words a ComNav panel uses in its history text when it is set to a
+# language other than English.  English is read without this table.
+#  - time / date: the labels in front of the event's time and date.
+#  - months: all 12 short month names (lower case), mapped to their
+#    English name.
+# To add a language, add an entry here and a test built from that panel's
+# real history text.
+HISTORY_LANGUAGES = {
+    # Dutch (seen on an NX-595E).
+    'nl': {
+        'time': 'Tijd:',
+        'date': 'Datum:',
+        'months': {
+            'jan': 'Jan',
+            'feb': 'Feb',
+            'mrt': 'Mar',
+            'apr': 'Apr',
+            'mei': 'May',
+            'jun': 'Jun',
+            'jul': 'Jul',
+            'aug': 'Aug',
+            'sep': 'Sep',
+            'okt': 'Oct',
+            'nov': 'Nov',
+            'dec': 'Dec',
+        },
+    },
+}

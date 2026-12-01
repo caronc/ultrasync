@@ -33,6 +33,7 @@ import pytest
 import requests
 
 from ultrasync import UltraSync
+from ultrasync.common import HISTORY_LANGUAGES
 from ultrasync.common import NX595EVendor
 
 # Disable logging for a cleaner testing output
@@ -275,3 +276,186 @@ def test_area_arm_state():
         b'new Array(0,0,1,', b'new Array(0,1,1,'))
     assert uobj.areas[0]['status'] == 'Armed Stay'
     assert uobj.areas[0]['arm_state'] == 'stay'
+
+
+class _December(datetime):
+    """A datetime whose today is always the first of December 2026."""
+    @classmethod
+    def now(cls, tz=None):
+        # Fixed so the test gives the same answer on any day it runs
+        return cls(2026, 12, 1, 21, 0)
+
+
+def _history_page(text):
+    """Return a mocked ComNav history page holding one event."""
+    # Wrap event text the way the panel's history page does
+    return _resp(
+        '<textarea id="event" readonly>{}</textarea>'.format(text).encode())
+
+
+@pytest.mark.parametrize('text, expected', (
+    # Arm and disarm events from a Dutch NX-595E
+    ('Inschakelen\nthuis\nGebruiker 98\nTijd: 00:38\nDatum: 4 Okt', {
+        'action': 'Inschakelen', 'area_name': 'thuis',
+        'user': 'Gebruiker 98', 'timestamp': '2026-10-04T00:38:00'}),
+    ('Uitschakelen\nthuis\nGebruiker 5\nTijd: 02:08\nDatum: 4 Okt', {
+        'action': 'Uitschakelen', 'area_name': 'thuis',
+        'user': 'Gebruiker 5', 'timestamp': '2026-10-04T02:08:00'}),
+    # Alarm events name the zone on the second line
+    ('Alarm\nwoonkamer\nthuis\nTijd: 15:22\nDatum: 3 Nov', {
+        'action': 'Alarm', 'area_name': 'woonkamer',
+        'user': 'thuis', 'timestamp': '2026-11-03T15:22:00'}),
+    ('Alarm Herstellen\nwoonkamer\nthuis\nTijd: 15:25\nDatum: 3 Nov', {
+        'action': 'Alarm Herstellen', 'area_name': 'woonkamer',
+        'user': 'thuis', 'timestamp': '2026-11-03T15:25:00'}),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_history_dutch(mock_post, text, expected):
+    """ComNav history reads the time and date of a Dutch event."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    mock_post.side_effect = (_history_page(text),)
+    with mock.patch('ultrasync.main.datetime', _December):
+        assert uobj.history() is True
+
+    assert uobj.history_data == {1: expected}
+
+
+@pytest.mark.parametrize('month, number', (
+    ('Jan', 1), ('Feb', 2), ('Mrt', 3), ('Apr', 4), ('Mei', 5), ('Jun', 6),
+    ('Jul', 7), ('Aug', 8), ('Sep', 9), ('Okt', 10), ('Nov', 11),
+    ('Dec', 12), ('mrt', 3), ('MEI', 5),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_history_dutch_months(mock_post, month, number):
+    """Every Dutch month name gives the right date."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    mock_post.side_effect = (_history_page(
+        'Inschakelen\nthuis\nGebruiker 5\nTijd: 10:00\n'
+        'Datum: 2 {}'.format(month)),)
+    with mock.patch('ultrasync.main.datetime', _December):
+        assert uobj.history() is True
+
+    assert uobj.history_data[1]['timestamp'] == \
+        '2026-{:02d}-02T10:00:00'.format(number)
+
+
+@mock.patch('requests.Session.post')
+def test_comnav_history_system_event(mock_post):
+    """A 4-line system event without a user is skipped."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    # Dutch and English system events both give no history
+    for text in (
+            'Automatische test\nModule 0\nTijd: 09:00\nDatum: 22 Nov',
+            'Auto Test\nModule 0\nTime: 09:00\nDate: 22 Nov'):
+        mock_post.side_effect = (_history_page(text),)
+        assert uobj.history() is True
+        assert uobj.history_data == {}
+
+
+@mock.patch('requests.Session.post')
+def test_comnav_history_dutch_unknown_month(mock_post):
+    """A Dutch date with an unknown month keeps the event without a time."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    # A spelling the panel was never seen to use, and a date with no month
+    for date in ('2 Maa', '2'):
+        mock_post.side_effect = (_history_page(
+            'Inschakelen\nthuis\nGebruiker 5\nTijd: 10:00\n'
+            'Datum: {}'.format(date)),)
+        assert uobj.history() is True
+        assert uobj.history_data[1]['user'] == 'Gebruiker 5'
+        assert uobj.history_data[1]['timestamp'] is None
+
+
+@mock.patch('requests.Session.post')
+def test_comnav_history_english_capture(mock_post):
+    """The English history page from a real ComNav panel reads the same."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    mock_post.side_effect = (
+        _resp(path=join(COMNAV_VAR_DIR, 'history.htm')),)
+    with mock.patch('ultrasync.main.datetime', _December):
+        assert uobj.history() is True
+
+    assert uobj.history_data == {1: {
+        'action': 'Turn Off', 'area_name': 'Alarm', 'user': 'Test',
+        'timestamp': '2026-07-14T18:00:00'}}
+
+
+@mock.patch('requests.Session.post')
+def test_comnav_history_new_language(mock_post):
+    """A language added to the table is read with its own month names."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    # German shares the "Datum:" label with Dutch but spells months its own
+    # way, so the time label decides which month names are used
+    languages = dict(HISTORY_LANGUAGES)
+    languages['de'] = {
+        'time': 'Zeit:', 'date': 'Datum:', 'months': {
+            'jan': 'Jan', 'feb': 'Feb', 'mrz': 'Mar', 'apr': 'Apr',
+            'mai': 'May', 'jun': 'Jun', 'jul': 'Jul', 'aug': 'Aug',
+            'sep': 'Sep', 'okt': 'Oct', 'nov': 'Nov', 'dez': 'Dec'}}
+
+    mock_post.side_effect = (_history_page(
+        'Scharf\nHaus\nBenutzer 5\nZeit: 10:00\nDatum: 2 Dez'),)
+    with mock.patch('ultrasync.main.HISTORY_LANGUAGES', languages), \
+            mock.patch('ultrasync.main.datetime', _December):
+        assert uobj.history() is True
+
+    assert uobj.history_data[1]['timestamp'] == '2026-12-02T10:00:00'
+
+
+@mock.patch('requests.Session.post')
+def test_comnav_history_unknown_language(mock_post):
+    """An event in a language not in the table keeps it without a time."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    mock_post.side_effect = (_history_page(
+        'Scharf\nHaus\nBenutzer 5\nZeit: 10:00\nDatum: 2 Dez'),)
+    assert uobj.history() is True
+    assert uobj.history_data[1]['user'] == 'Benutzer 5'
+    assert uobj.history_data[1]['timestamp'] is None
+
+
+@pytest.mark.parametrize('text', (
+    '',
+    'ABC',
+    'ABC\nDEF\nGHI\nJKL\nMNO',
+    'Tijd:\nDatum:\nTijd:\nDatum:',
+    'a\nb\nc\nTijd:\nDatum:',
+    'a\nb\nc\nTijd: 10:00\nDatum: 4',
+    'a\nb\nc\nTijd: 10:00\nDatum: 4 Okt extra',
+    'a\nb\nc\nTijd: ABC\nDatum: ABC DEF',
+    'a\nb\nc\nTijd: 10:00\nDatum: 31 Feb',
+    'a\nb\nc\nTijd: Datum:\nDatum: Tijd:',
+))
+@mock.patch('requests.Session.post')
+def test_comnav_history_garbage(mock_post, text):
+    """Unexpected history text never crashes and never gives a time."""
+    uobj = UltraSync()
+    uobj.vendor = NX595EVendor.COMNAV
+    uobj.session_id = 'ABCD'
+
+    mock_post.side_effect = (_history_page(text),)
+    assert uobj.history() is True
+
+    # Either no event at all, or an event without a time
+    assert uobj.history_data == {} or \
+        uobj.history_data[1]['timestamp'] is None
