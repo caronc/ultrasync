@@ -22,10 +22,9 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 
-# No real NX-596 (UC331) capture exists yet.  The fake panel below answers
-# the way the panel's own web page (main.js, saved on branch
-# comnav-uc331-support) expects it to.  Replace it with a real capture once
-# one arrives.
+# The fake panel below answers the way the panel's own web page (main.js)
+# expects it to, so odd and broken replies can be tried.  The real NX-596
+# capture is tested in test_uc331_0226.py.
 
 import json
 import os

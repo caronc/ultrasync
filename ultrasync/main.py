@@ -284,10 +284,13 @@ class UltraSync(UltraSyncConfig):
             request = self._uc331_post(UC331Command.LOGOUT)
             self.session_id = None
 
-            # A 404 means the panel had already forgotten the session
-            if request is None or request.status_code not in (
-                    requests.codes.ok, requests.codes.found,
-                    requests.codes.not_found):
+            # The panel answers a logout with a redirect (a 301) to its
+            # login page.  A 404 means the panel had already forgotten the
+            # session.
+            if request is None or not (
+                    request.status_code in (
+                        requests.codes.ok, requests.codes.not_found) or
+                    300 <= request.status_code < 400):
                 logger.warning('Failed to log off from {}'.format(self.host))
                 return False
 
@@ -3216,9 +3219,11 @@ class UltraSync(UltraSyncConfig):
 
         # A failed connection, a 404, a redirect or the login page means
         # the session may be gone.  The panel's own page logs in again on
-        # a 404.
-        if request is None or request.status_code in (
-                requests.codes.found, requests.codes.not_found) or \
+        # a 404.  A session the panel forgot is answered with a redirect
+        # (a 301) to its login page.
+        if request is None or \
+                request.status_code == requests.codes.not_found or \
+                300 <= request.status_code < 400 or \
                 request.content.lstrip()[:1] == b'<':
 
             if request is not None:
