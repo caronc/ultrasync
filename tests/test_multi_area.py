@@ -334,3 +334,23 @@ def test_comnav_bad_status_values(mock_post, stat0):
     assert uobj.details(max_age_sec=0)
     assert {no: area['bank_state'] for no, area in uobj.areas.items()} == \
         {no: area['bank_state'] for no, area in before.items()}
+
+
+@pytest.mark.parametrize('stat, status', (
+    (10, 'Sensor Bypass'),
+    (11, 'Sensor Trouble'),
+    (12, 'Sensor Tamper'),
+    (13, 'Sensor Low Battery'),
+    (14, 'Sensor Supervision'),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_sensor_status(mock_post, stat, status):
+    """A problem with a sensor is reported as plain text."""
+    uobj = _comnav(mock_post)
+
+    # Set the status on the first area only
+    bank_state = [0] * 17
+    bank_state[stat] = 1
+    uobj._store_area_bank_state(0, bank_state)
+    assert uobj.process_areas() is True
+    assert uobj.areas[0]['status'] == status

@@ -321,10 +321,10 @@ class AreaStatus(object):
     DELAY_ENTRY = 'Entry Delay'
 
     SENSOR_BYPASS = 'Sensor Bypass'
-    SENSOR_TROUBLE = 'Sensor Trouble',
-    SENSOR_TAMPER = 'Sensor Tamper',
-    SENSOR_BATTERY = 'Sensor Low Battery',
-    SENSOR_SUPERVISION = 'Sensor Supervision',
+    SENSOR_TROUBLE = 'Sensor Trouble'
+    SENSOR_TAMPER = 'Sensor Tamper'
+    SENSOR_BATTERY = 'Sensor Low Battery'
+    SENSOR_SUPERVISION = 'Sensor Supervision'
 
     NOT_READY = 'Not Ready'
 
