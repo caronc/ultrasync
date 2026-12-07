@@ -243,6 +243,40 @@ def test_comnav_missing_area_values(mock_post):
     assert uobj.areas[8]['bank_state'] == [0] * 17
 
 
+@pytest.mark.parametrize('faults, stat, priority', (
+    # A healthy panel: the priority follows the area's own state
+    (b'No System Faults', 0, 4),
+    (b'No System Faults', 1, 3),
+    (b'No System Faults', 2, 5),
+    (b'Geen systeemfouten', 2, 5),
+    (b'', 2, 5),
+
+    # A real fault: each one ends with a line break, in any language
+    (b'System Low Battery\r\nBattery Test Fail\r\n', 2, 2),
+    (b'Box Tamper\nSiren Trouble\n', 0, 2),
+    (b'Systeembatterij laag\r\n', 2, 2),
+
+    # An alarm wins over a fault
+    (b'Box Tamper', 4, 1),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_system_faults(mock_post, faults, stat, priority):
+    """Only a real system fault changes the priority of an area."""
+    uobj = _comnav(mock_post)
+
+    # Set one status on the first area only
+    stats = b''.join(
+        '<stat{0}>{1}</stat{0}>'.format(n, int(n == stat)).encode()
+        for n in range(17))
+    mock_post.side_effect = (_resp(
+        b'<response>' + stats + b'<sysflt>' + faults +
+        b'</sysflt></response>'),)
+
+    assert uobj._area_status_update(bank=0) is not None
+    assert uobj.process_areas() is True
+    assert uobj.areas[0]['priority'] == priority
+
+
 def _two_area_login(vendor_dir, first_name):
     """Return a logged in single-area capture with Area 2 added, both ready."""
     var_dir = join(dirname(__file__), 'var', *vendor_dir.split('/'))
