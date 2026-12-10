@@ -27,6 +27,12 @@
 # from it and checked to give the very same text back.  One byte could not
 # be saved: the high byte of the area status while arming Stay.  It is one
 # of 0xC0 to 0xFF, so 0xC0 (both exit delays) is used.
+#
+# The same panel was later saved with the library's own debug dump, which
+# keeps every reply byte for byte.  Its owner then ran the commands line
+# by line and the area read as armed Stay (status 18) once the exit delay
+# was over.  Names, session ids and the panel's serial number were
+# replaced before either capture was saved here.
 
 import os
 from unittest import mock
@@ -43,9 +49,15 @@ from ultrasync.common import NX595EVendor
 import logging
 logging.disable(logging.CRITICAL)
 
-# Our capture folder
+# Our capture folder, recorded in the browser while using the panel's
+# own page (logging in, arming Stay, disarming, logging out)
 CAPTURE = os.path.join(
-    os.path.dirname(__file__), 'var', 'uc331', '0.226')
+    os.path.dirname(__file__), 'var', 'uc331', '0.226-arm-stay-disarm')
+
+# The same panel, saved by the library's own debug dump (reads only,
+# exact bytes)
+DUMP = os.path.join(
+    os.path.dirname(__file__), 'var', 'uc331', '0.226-disarmed')
 
 # The session id in the capture
 SESSION = '0123456789ABCDEF0123456789ABCDEF'
@@ -53,10 +65,13 @@ SESSION = '0123456789ABCDEF0123456789ABCDEF'
 # Request numbers seen in the capture
 AREAS_GET, AREAS_SET, ZONES_GET, LOGOUT = 0, 1, 2, 16
 
+# Request numbers only the debug dump sends
+SESSION_POLL, EVLOG_GET_PREV = 15, 20
 
-def _capture(name):
+
+def _capture(name, folder=CAPTURE):
     """Return the bytes of one captured file."""
-    with open(os.path.join(CAPTURE, name), 'rb') as f:
+    with open(os.path.join(folder, name), 'rb') as f:
         return f.read()
 
 
@@ -72,6 +87,9 @@ class CapturedPanel(object):
     """The captured NX-596, answering by address and request number."""
 
     def __init__(self):
+        # The page the panel answers a login with
+        self.login_page = _capture('login.cgi.htm')
+
         # The normal reply to each request number
         self.replies = {
             AREAS_GET: _capture('data.json.areas_get.msgpack'),
@@ -92,7 +110,7 @@ class CapturedPanel(object):
         """Answer one POST."""
         if url.endswith('/login.cgi'):
             self.logins += 1
-            return _resp(_capture('login.cgi.htm'))
+            return _resp(self.login_page)
 
         # Everything else is a MessagePack request to data.json
         assert url.endswith('/data.json')
@@ -118,6 +136,31 @@ def panel():
     fake = CapturedPanel()
     with mock.patch('requests.Session.post', side_effect=fake):
         yield fake
+
+
+@pytest.fixture
+def dumped_panel():
+    """The same NX-596 answering with the replies from its debug dump."""
+    fake = CapturedPanel()
+    fake.login_page = _capture('login.cgi.htm', DUMP)
+    fake.replies = {
+        AREAS_GET: _capture('areas.msgpack', DUMP),
+        ZONES_GET: _capture('zones.msgpack', DUMP),
+        SESSION_POLL: _capture('session_poll.msgpack', DUMP),
+        EVLOG_GET_PREV: _capture('events.msgpack', DUMP),
+    }
+    with mock.patch('requests.Session.post', side_effect=fake):
+        yield fake
+
+
+def _area_status(content, st):
+    """Return an area reply with the first area's status changed."""
+    # The reply is one MessagePack object followed by a newline
+    unpacker = msgpack.Unpacker(raw=False)
+    unpacker.feed(content)
+    reply = next(unpacker)
+    reply['areas'][0]['st'] = st
+    return msgpack.packb(reply, use_bin_type=False) + b'\n'
 
 
 def _login(panel):
@@ -236,3 +279,92 @@ def test_uc331_0226_wrong_pin():
     assert uobj.vendor == 'Unknown'
     assert uobj.session_id is None
     assert mock_post.call_count == 1
+
+
+def test_uc331_0226_dump_details(dumped_panel):
+    """The debug dump reads the way the panel's owner saw it printed."""
+    uobj = UltraSync(host='nx596', user='test', pin='0000')
+    assert uobj.login() is True
+    assert uobj.session_id == SESSION
+    details = uobj.details(max_age_sec=60)
+
+    # One area in use, disarmed and ready
+    assert details['areas'] == [{
+        'arm_state': 'disarm',
+        'bank': 0,
+        'bank_state': 20,
+        'name': 'THUIS',
+        'priority': 5,
+        'sequence': 1,
+        'states': {
+            'armed': False,
+            'chime': False,
+            'exit1': False,
+            'exit2': False,
+            'partial': False,
+        },
+        'status': 'Ready',
+    }]
+
+    # Eight zones in use out of 48, all ready.  Zone 3 still carries the
+    # status bit the panel's own page has no text for.
+    assert [(z['bank'], z['name'], z['bank_state'], z['status'],
+             z['priority'], z['sequence']) for z in details['zones']] == [
+        (0, '1.IR ZONE 1', 0, 'Ready', 5, 1),
+        (1, '2.IR ZONE 2', 0, 'Ready', 5, 1),
+        (2, '3.IR ZONE 3', 512, 'Ready', 5, 1),
+        (3, '4.IR ZONE 4', 0, 'Ready', 5, 1),
+        (4, '5.BRAND ZONE 5', 0, 'Ready', 5, 1),
+        (5, '6.BRAND ZONE 6', 0, 'Ready', 5, 1),
+        (6, '7.HOLD UP', 0, 'Ready', 5, 1),
+        (7, '8.SABO ZONE 8', 0, 'Ready', 5, 1)]
+    assert not any(
+        any(z['states'].values()) for z in details['zones'])
+
+    # This panel has no outputs or history the library reads
+    assert details['outputs'] == []
+    assert details['history_data'] == []
+
+
+def test_uc331_0226_armed_stay(dumped_panel):
+    """An area armed Stay after its exit delay reads as Armed Stay."""
+    dumped_panel.replies[AREAS_GET] = _area_status(
+        _capture('areas.msgpack', DUMP), 18)
+    uobj = UltraSync(host='nx596', user='test', pin='0000')
+    assert uobj.login() is True
+
+    # Status 18 is Stay plus Ready, with no exit delay left
+    area = uobj.details(max_age_sec=60)['areas'][0]
+    assert (area['bank_state'], area['status'], area['arm_state'],
+            area['priority']) == (18, 'Armed Stay', 'stay', 3)
+    assert area['states'] == {
+        'armed': False,
+        'chime': False,
+        'exit1': False,
+        'exit2': False,
+        'partial': True,
+    }
+
+
+@mock.patch('requests.Session.get', return_value=_resp(b'var x = 1;'))
+def test_uc331_0226_debug_dump(mock_get, dumped_panel, tmpdir):
+    """A new debug dump of the same panel saves the very same files."""
+    uobj = _login(dumped_panel)
+    path = str(tmpdir.join('panel'))
+    assert uobj.debug_dump(path=path) is None
+
+    # Only the reads the panel's own pages make were sent
+    assert dumped_panel.commands() == [
+        AREAS_GET, ZONES_GET, SESSION_POLL, EVLOG_GET_PREV]
+
+    # The login page and every raw reply are saved byte for byte
+    for name in ('login.cgi.htm', 'areas.msgpack', 'zones.msgpack',
+                 'session_poll.msgpack', 'events.msgpack'):
+        with open(os.path.join(path, name), 'rb') as f:
+            assert f.read() == _capture(name, DUMP), name
+
+    # The same 17 scripts the real dump saved were each read once
+    assert mock_get.call_count == 17
+    assert os.path.isfile(os.path.join(
+        path, 'uc331', 'v_uc331_0.226', 'scripts', 'controllers',
+        'main.js'))
