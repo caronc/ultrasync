@@ -45,6 +45,8 @@ ZEROWIRE_VAR_DIR = \
     join(dirname(__file__), 'var', NX595EVendor.ZEROWIRE, 'general')
 COMNAV_VAR_DIR = \
     join(dirname(__file__), 'var', NX595EVendor.COMNAV, '0.108')
+XGEN_VAR_DIR = \
+    join(dirname(__file__), 'var', NX595EVendor.XGEN, 'general')
 
 # A ComNav outputs.htm page with two outputs, the second one switched on
 COMNAV_OUTPUTS = (
@@ -295,11 +297,37 @@ def test_comnav_zone_bypass(mock_post):
 
 @mock.patch('requests.Session.post')
 def test_xgen_zone_bypass(mock_post):
-    """Plain xGen panels do not support bypass."""
-    uobj = _zerowire(mock_post)
+    """xGen bypasses like ZeroWire and xGen8, using the same command."""
+    # Log in to a real xGen capture
+    mock_post.side_effect = (
+        _resp(path=join(XGEN_VAR_DIR, 'area.htm')),
+        _resp(path=join(XGEN_VAR_DIR, 'zones.htm')),
+    )
+    uobj = UltraSync()
+    assert uobj.login() is True
+    assert uobj.vendor == NX595EVendor.XGEN
+
+    # The panel answers a bypass with the zone bank's new state
+    reply = join(XGEN_VAR_DIR, 'zstate.json')
+
+    for vendor in (
+            NX595EVendor.ZEROWIRE, NX595EVendor.XGEN, NX595EVendor.XGEN8):
+        uobj.vendor = vendor
+
+        for state, opt in ((True, 1), (False, 0)):
+            mock_post.reset_mock()
+            mock_post.side_effect = (_resp(path=reply),)
+            assert uobj.set_zone_bypass(zone=2, state=state) is True
+            assert mock_post.call_count == 1
+            assert mock_post.call_args_list[-1][0][0] == \
+                'http://zerowire/user/zonefunction.cgi'
+            assert _sent(mock_post) == {
+                'sess': uobj.session_id, 'cmd': 5, 'opt': opt, 'zone': 1}
+
+    # The panel rejects the request
     uobj.vendor = NX595EVendor.XGEN
-    assert uobj.set_zone_bypass(zone=1, state=True) is False
-    assert mock_post.call_count == 0
+    mock_post.side_effect = (_resp(status_code=500),)
+    assert uobj.set_zone_bypass(zone=2, state=True) is False
 
 
 @mock.patch('requests.Session.post')

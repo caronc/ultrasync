@@ -1024,7 +1024,12 @@ class UltraSync(UltraSyncConfig):
             'sess': self.session_id,
         }
 
-        if self.vendor in (NX595EVendor.ZEROWIRE, NX595EVendor.XGEN8):
+        # ZeroWire, xGen and xGen8 share one bypass command.  The xGen
+        # panel's own Zones page sends this same cmd 5 from its Bypass
+        # button.
+        if self.vendor in (
+                NX595EVendor.ZEROWIRE, NX595EVendor.XGEN,
+                NX595EVendor.XGEN8):
             payload.update({
                 'cmd': 5,
                 'opt': int(state),
@@ -1067,7 +1072,7 @@ class UltraSync(UltraSyncConfig):
                  'cmd': UC331ZoneFunction.BYPASS
                  if state else UC331ZoneFunction.UNBYPASS}) is not None
 
-        else:   # self.vendor is NX595EVendor.XGEN, or one we don't know
+        else:   # a panel type we don't know, so never guess a command
 
             logger.error(
                 'Bypass not implemented for vendor {}'.format(self.vendor))
