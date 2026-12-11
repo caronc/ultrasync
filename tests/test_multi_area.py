@@ -391,3 +391,58 @@ def test_comnav_bad_status_values(mock_post, stat0):
     assert uobj.details(max_age_sec=0)
     assert {no: area['bank_state'] for no, area in uobj.areas.items()} == \
         {no: area['bank_state'] for no, area in before.items()}
+
+
+@pytest.mark.parametrize('stat, status', (
+    (10, 'Sensor Bypass'),
+    (11, 'Sensor Trouble'),
+    (12, 'Sensor Tamper'),
+    (13, 'Sensor Low Battery'),
+    (14, 'Sensor Supervision'),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_sensor_status(mock_post, stat, status):
+    """A problem with a sensor is reported as plain text."""
+    uobj = _comnav(mock_post)
+
+    # Set the status on the first area only (a value of 1 is its bit)
+    bank_state = [0] * 17
+    bank_state[stat] = 1
+    uobj._store_area_bank_state(0, bank_state)
+    assert uobj.process_areas() is True
+    assert uobj.areas[0]['status'] == status
+
+    # A bypass ranks below a sensor problem
+    assert uobj.areas[0]['priority'] == (3 if stat == 10 else 2)
+
+
+@pytest.mark.parametrize('offset, status', (
+    (64, 'Sensor Bypass'),
+    (66, 'Sensor Trouble'),
+    (68, 'Sensor Tamper'),
+    (70, 'Sensor Low Battery'),
+    (72, 'Sensor Supervision'),
+))
+@pytest.mark.parametrize('vendor_dir', (
+    'zerowire/general',
+    'xgen/general',
+    'xgen8/nxg8zbo',
+))
+def test_sensor_status(vendor_dir, offset, status):
+    """ZeroWire, xGen and xGen8 report a sensor problem as plain text."""
+    var_dir = join(dirname(__file__), 'var', *vendor_dir.split('/'))
+    with mock.patch('requests.Session.post', side_effect=(
+            _resp(path=join(var_dir, 'area.htm')),
+            _resp(path=join(var_dir, 'zones.htm')))):
+        uobj = UltraSync()
+        assert uobj.login() is True
+
+    # Each status is a pair of hex characters at its own offset in the
+    # bank string.  Setting it to 01 turns it on for the first area only.
+    bank_state = '0' * offset + '01' + '0' * (78 - offset)
+    uobj._store_area_bank_state(0, bank_state)
+    assert uobj.process_areas() is True
+    assert uobj.areas[0]['status'] == status
+
+    # A bypass ranks below a sensor problem
+    assert uobj.areas[0]['priority'] == (3 if offset == 64 else 2)
