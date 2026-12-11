@@ -1586,16 +1586,16 @@ class UltraSync(UltraSyncConfig):
         Process our area information based on current configuration
 
         """
+        # A healthy panel sends one line of system fault text, such as
+        # "No System Faults", while each real fault ends with a line break.
+        # Like the panel's own status.js, only more than one line counts as
+        # a fault, so this works whatever language the panel is set to.
+        has_faults = len(self.__extra_area_status) > 1
+
         # The following was reverse-engineered from status.js on the ComNav
         # (UltraSync) NX-595E Device:
 
         # from the function updateArea():
-
-        # A healthy panel sends one line of text, such as "No System Faults",
-        # while each fault ends with a line break. Like status.js, only
-        # count more than one line as a fault, so it works in any language
-        has_faults = len(self.__extra_area_status) > 1
-
         for bank, area in self.areas.items():
 
             # define our mask
@@ -2404,6 +2404,7 @@ class UltraSync(UltraSyncConfig):
         except (AttributeError, TypeError):
             # Not set (or not found); either way we don't need to
             # worry... set our flag to None and move along...
+            # An empty <sysflt> lands here too and means no faults.
             self.__extra_area_status = []
 
         try:

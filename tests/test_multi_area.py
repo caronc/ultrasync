@@ -244,19 +244,19 @@ def test_comnav_missing_area_values(mock_post):
 
 
 @pytest.mark.parametrize('faults, stat, priority', (
-    # A healthy panel: the priority follows the area's own state
+    # A healthy panel, so the priority follows the area's own state.
     (b'No System Faults', 0, 4),
     (b'No System Faults', 1, 3),
     (b'No System Faults', 2, 5),
     (b'Geen systeemfouten', 2, 5),
     (b'', 2, 5),
 
-    # A real fault: each one ends with a line break, in any language
+    # A real fault ends with a line break, in any language.
     (b'System Low Battery\r\nBattery Test Fail\r\n', 2, 2),
     (b'Box Tamper\nSiren Trouble\n', 0, 2),
     (b'Systeembatterij laag\r\n', 2, 2),
 
-    # An alarm wins over a fault
+    # An alarm wins over a fault.
     (b'Box Tamper', 4, 1),
 ))
 @mock.patch('requests.Session.post')
@@ -264,7 +264,7 @@ def test_comnav_system_faults(mock_post, faults, stat, priority):
     """Only a real system fault changes the priority of an area."""
     uobj = _comnav(mock_post)
 
-    # Set one status on the first area only
+    # Set one status on the first area only.
     stats = b''.join(
         '<stat{0}>{1}</stat{0}>'.format(n, int(n == stat)).encode()
         for n in range(17))
@@ -275,6 +275,29 @@ def test_comnav_system_faults(mock_post, faults, stat, priority):
     assert uobj._area_status_update(bank=0) is not None
     assert uobj.process_areas() is True
     assert uobj.areas[0]['priority'] == priority
+
+
+@pytest.mark.parametrize('faults, priority', (
+    # The captured page as sent, which says "No System Faults".
+    (b'No System Faults', 5),
+
+    # The fault text from the 0.108-burglar-alarm-on capture.
+    (b'Box Tamper\r\nSiren Trouble\r\n', 2),
+))
+@mock.patch('requests.Session.post')
+def test_comnav_system_faults_capture(mock_post, faults, priority):
+    """A captured ComNav status poll gives a fault priority only for faults."""
+    uobj = _comnav(mock_post)
+
+    # Both areas are Ready, so only the fault text decides the priority.
+    mock_post.side_effect = (
+        _resp(COMNAV_AREA_SEQ),
+        _comnav_status(b'No System Faults', faults))
+    assert uobj.details(max_age_sec=0)
+    assert uobj.areas[0]['status'] == 'Ready'
+    assert uobj.areas[0]['priority'] == priority
+    assert uobj.areas[1]['status'] == 'Ready'
+    assert uobj.areas[1]['priority'] == priority
 
 
 def _two_area_login(vendor_dir, first_name):
