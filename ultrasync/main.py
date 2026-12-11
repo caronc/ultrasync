@@ -1586,6 +1586,12 @@ class UltraSync(UltraSyncConfig):
         Process our area information based on current configuration
 
         """
+        # A healthy panel sends one line of system fault text, such as
+        # "No System Faults", while each real fault ends with a line break.
+        # Like the panel's own status.js, only more than one line counts as
+        # a fault, so this works whatever language the panel is set to.
+        has_faults = len(self.__extra_area_status) > 1
+
         # The following was reverse-engineered from status.js on the ComNav
         # (UltraSync) NX-595E Device:
 
@@ -1673,7 +1679,7 @@ class UltraSync(UltraSyncConfig):
                     vbank[CNAreaBank.SENSOR_TAMPER] or \
                     vbank[CNAreaBank.SENSOR_BATTERY] or \
                     vbank[CNAreaBank.SENSOR_SUPERVISION] \
-                    or self.__extra_area_status:
+                    or has_faults:
 
                 # Assign priority to 2
                 priority = 2
@@ -2395,9 +2401,10 @@ class UltraSync(UltraSyncConfig):
             self.__extra_area_status = \
                 re.split(r'\r*\n', response.find('sysflt').text)
 
-        except AttributeError:
+        except (AttributeError, TypeError):
             # Not set (or not found); either way we don't need to
             # worry... set our flag to None and move along...
+            # An empty <sysflt> lands here too and means no faults.
             self.__extra_area_status = []
 
         try:
